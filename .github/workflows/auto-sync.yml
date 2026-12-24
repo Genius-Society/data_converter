@@ -5,22 +5,57 @@ on:
     branches:
       - main
 
+  # 每天 00:00 UTC（北京时间 08:00）自动执行，如需改时间直接调整 cron
+  schedule:
+    - cron: "0 0 * * *"
+
   workflow_dispatch: # 允许手动触发
 
-permissions:
-  contents: read
-
 jobs:
-  job-on-push:
+  auto-sync:
     runs-on: ubuntu-latest
+    # keep-active 需要推送保活提交，因此整体授予写权限
+    permissions:
+      contents: write
+
     steps:
       # Step 0: 检出当前仓库代码
       - name: Checkout repository
         uses: actions/checkout@v5
-      # Step 1: 同步至 ModelScope
+
+      # Step 1: 仅在 push 时同步仓库文件到 ModelScope 创空间并深度重启
       - name: Sync Files to ModelScope
+        if: github.event_name == 'push'
         uses: worm-holes/sync-to-ms-action@main
         with:
           token: ${{ secrets.MS_TOKEN }}
           repo: Genius-Society/data_converter
-          restart: "true"
+
+      # Step 2: 仅在 push 时同步仓库文件到 HuggingFace 同名 Space（README/LICENSE/requirements.txt/.git* 自动忽略）
+      - name: Sync Files to HuggingFace
+        if: github.event_name == 'push'
+        uses: worm-holes/sync-to-hf-action@main
+        with:
+          token: ${{ secrets.HF_TOKEN }}
+          repo_id: Genius-Society/data_converter
+          repo_type: space
+          delete_unlisted: "false"
+
+      # Step 3: 更新 ModelScope 创空间 SDK（gradio 版本 / 基础镜像）到最新，有更新时深度重启
+      - name: Update ModelScope Studio SDK
+        uses: worm-holes/upd-ms-studio-sdk-action@main
+        with:
+          token: ${{ secrets.MS_TOKEN }}
+          studio_id: Genius-Society/data_converter
+
+      # Step 4: 更新 HuggingFace Space 的 SDK 到最新
+      - name: Update HuggingFace Space SDK
+        uses: worm-holes/upd-hf-space-sdk-action@main
+        with:
+          token: ${{ secrets.HF_TOKEN }}
+          repo: Genius-Society/data_converter
+
+      # Step 5: 仅定时/手动触发时，仓库超过 58 天无提交则推送空提交（含 [skip ci]）防停用
+      - name: Keep repository active
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: worm-holes/keep-gh-ci-active-action@main
